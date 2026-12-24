@@ -2,7 +2,7 @@
 // Nexora MCP SubagentStop hook — guarded checkpoint prompt.
 //
 // Only emits a checkpoint prompt when there is evidence the subagent was
-// working on a Nexora item: either an active timer is running, or a
+// working on a Nexora item: either an agent timer is running, or a
 // /tmp/nexora-session-task file was written by the nexora skill/commands.
 //
 // Fails open on every error — never blocks the subagent from stopping.
@@ -39,7 +39,7 @@ async function hasActiveTimer() {
     });
     if (!response.ok) return false;
     const data = await response.json();
-    return Array.isArray(data) && data.length > 0;
+    return Array.isArray(data) && data.some((e) => e.is_agent !== false);
   } catch {
     return false;
   } finally {

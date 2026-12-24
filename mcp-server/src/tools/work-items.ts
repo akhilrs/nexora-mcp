@@ -10,7 +10,8 @@ import {
   formatWorkItemList,
   type BatchOutcomeRow,
 } from '../formatters.js';
-import type { BulkCommentItem, BulkUpdateBody, TimeEntry, WorkItem } from '../types.js';
+import { startTimer, stopTimer } from '../timers.js';
+import type { BulkCommentItem, BulkUpdateBody, WorkItem } from '../types.js';
 import { errorResult, toolResult } from './helpers.js';
 
 function cleanQuery(params: Record<string, string | number | undefined>): Record<string, string> {
@@ -24,8 +25,8 @@ function cleanQuery(params: Record<string, string | number | undefined>): Record
 /**
  * Auto-start/stop a timer when a work item transitions in or out of `in_progress`.
  *
- * - oldStatus ≠ in_progress AND newStatus = in_progress → start timer for this work item
- * - oldStatus = in_progress AND newStatus ≠ in_progress → stop the work item's timer
+ * - oldStatus ≠ in_progress AND newStatus = in_progress → start an agent timer for this work item
+ * - oldStatus = in_progress AND newStatus ≠ in_progress → stop the agent's timer on it, never the user's own
  * - same status → no-op
  *
  * Timer side-effects must never block or fail the parent transition; this helper
@@ -54,15 +55,10 @@ async function applyAutoTimer(
 
   try {
     if (enteringInProgress) {
-      const entry = await client.post<TimeEntry>('/time-entries/timer/start', {
-        project_id: projectId,
-        work_item_id: workItemId,
-      });
+      const entry = await startTimer(client, { projectId, workItemId });
       return `auto-timer: started (${entry.id})`;
     }
-    await client.post<TimeEntry>('/time-entries/timer/stop', {
-      work_item_id: workItemId,
-    });
+    await stopTimer(client, workItemId);
     return 'auto-timer: stopped';
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);

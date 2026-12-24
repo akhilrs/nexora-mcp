@@ -86,14 +86,19 @@ The MCP server walks up from the current directory to find this file (like `.git
 ### Time Tracking (5)
 | Tool | Description |
 |------|-------------|
-| `nexora_timer_start` | Start a timer for a specific work item (concurrent across distinct work items; one optional freelance) |
-| `nexora_timer_stop` | Stop a timer scoped by `display_id` (omit to stop the freelance timer) |
-| `nexora_timer_status` | List ALL active timers with elapsed time |
-| `nexora_time_log` | Manual time entry |
+| `nexora_timer_start` | Start an agent timer on a work item (several can run, one per work item). `own_time` times the user's own work instead |
+| `nexora_timer_stop` | Stop the agent's timer on `display_id` (omit for one without a work item). `own_time` stops the user's own |
+| `nexora_timer_status` | List all active timers, the user's own and their agents', with elapsed time |
+| `nexora_time_log` | Manual time entry, counted as the user's own time |
 | `nexora_time_summary` | Aggregated time view |
 
+#### Agent timers
+Timers started here are agent timers, named after the app that connects ("Claude Code"). They run next to the user's own timer, need no clock-in, and are not billed by default. Time that overlaps counts once in the user's hours. Needs a Nexora server with agent timers and an agent API key; on older servers a timer is the user's own.
+
+With `own_time: true` the timer is the user's own: they must be clocked in, and it pauses the one they have running.
+
 #### Auto-timer on transitions
-By default, transitioning a work item INTO `in_progress` auto-starts a timer scoped to that work item, and transitioning OUT (`in_review`, `completed`, `todo`, `backlog`, `wont_do`) auto-stops that work item's timer. Multiple work items can have concurrent timers running.
+By default, transitioning a work item INTO `in_progress` auto-starts a timer scoped to that work item, and transitioning OUT (`in_review`, `completed`, `todo`, `backlog`, `wont_do`) auto-stops the agent's timer on it. The user's own timer is never started or stopped this way.
 
 Opt out by adding to `.nexora.toml`:
 ```toml

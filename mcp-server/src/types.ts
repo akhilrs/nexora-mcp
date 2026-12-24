@@ -125,6 +125,11 @@ export interface TimeEntry {
   paused_at?: string | null;
   accumulated_minutes?: number;
   pause_reason?: string | null;
+  // Agent timers. Optional: older servers have none, and every timer is the person's own.
+  is_agent?: boolean;
+  agent_client?: string | null;
+  work_item_display_id?: string | null;
+  work_item_title?: string | null;
 }
 
 export interface Stream {
