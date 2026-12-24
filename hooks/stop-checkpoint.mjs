@@ -5,7 +5,7 @@
 // This script:
 //   • reads NEXORA_API_KEY / NEXORA_API_URL / NEXORA_ORG_ID from env
 //   • GETs /time-entries/my-active-timers
-//   • if any timer is running, emits an additionalContext block instructing the
+//   • if any agent timer is running, emits an additionalContext block instructing the
 //     model to ask the user about stopping it / checkpointing the work item
 //   • otherwise exits 0 silently
 //
@@ -47,7 +47,8 @@ async function main() {
     });
     if (!response.ok) exitSilently();
     const data = await response.json();
-    entries = Array.isArray(data) ? data : [];
+    // Not the user's own timer (is_agent false): that one is theirs to stop.
+    entries = Array.isArray(data) ? data.filter((e) => e.is_agent !== false) : [];
   } catch {
     exitSilently();
   } finally {
@@ -59,7 +60,7 @@ async function main() {
   const summary = entries
     .map((e) => {
       const scope = e.work_item_id
-        ? `work_item ${String(e.work_item_id).slice(0, 8)}…`
+        ? e.work_item_display_id ?? `work_item ${String(e.work_item_id).slice(0, 8)}…`
         : 'freelance';
       return scope;
     })
@@ -69,7 +70,7 @@ async function main() {
     hookSpecificOutput: {
       hookEventName: 'Stop',
       additionalContext:
-        `Nexora has ${entries.length} active timer(s) (${summary}). ` +
+        `Nexora has ${entries.length} active agent timer(s) (${summary}). ` +
         `Before ending the session, ask the user whether to stop them and ` +
         `whether to add a checkpoint comment summarizing progress on any ` +
         `in_progress work items. Do NOT auto-stop or auto-complete; just prompt.`,

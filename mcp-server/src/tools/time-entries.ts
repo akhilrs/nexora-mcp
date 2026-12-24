@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import type { NexoraClient } from '../client.js';
+import { startTimer, stopTimer } from '../timers.js';
 import type { TimeEntry } from '../types.js';
 import { errorResult, toolResult } from './helpers.js';
 
@@ -41,13 +42,23 @@ export function registerTimeEntryTools(server: any, client: NexoraClient): void 
     'nexora_timer_start',
     {
       title: 'Start Timer',
-      description: 'Start a time tracking timer. Only one timer can be active at a time.',
+      description:
+        'Start a timer on a work item while you, the agent, work on it. It is recorded as agent ' +
+        'time, apart from the user\'s own timer; several can run at once, one per work item. ' +
+        'Set own_time only when the user asks you to time THEIR own work: they must be clocked ' +
+        'in, and it pauses the timer they have running.',
       inputSchema: {
         display_id: z.string().optional().describe('Work item display ID to track time against (e.g., PM-42)'),
         description: z.string().optional().describe('What you are working on'),
+        own_time: z
+          .boolean()
+          .default(false)
+          .describe("Time the user's own work instead of yours"),
       },
     },
-    async ({ display_id, description }: { display_id?: string; description?: string }) => {
+    async ({ display_id, description, own_time }: {
+      display_id?: string; description?: string; own_time: boolean;
+    }) => {
       try {
         const projectId = await client.requireProjectId();
 
@@ -56,10 +67,11 @@ export function registerTimeEntryTools(server: any, client: NexoraClient): void 
           workItemId = await client.resolveDisplayId(display_id, projectId);
         }
 
-        const entry = await client.post<TimeEntry>('/time-entries/timer/start', {
-          project_id: projectId,
-          work_item_id: workItemId,
+        const entry = await startTimer(client, {
+          projectId,
+          workItemId,
           description,
+          ownTime: own_time,
         });
 
         const target = display_id ? ` on ${display_id}` : '';
@@ -76,15 +88,21 @@ export function registerTimeEntryTools(server: any, client: NexoraClient): void 
     {
       title: 'Stop Timer',
       description:
-        'Stop a running timer scoped to a specific work item. Omit display_id to stop the freelance (no work item) timer.',
+        'Stop the timer you, the agent, started on a work item and record its time. Omit display_id ' +
+        'for a timer without a work item. Set own_time to stop the user\'s own timer instead, ' +
+        'only when they ask.',
       inputSchema: {
         display_id: z
           .string()
           .optional()
           .describe('Work item display ID (e.g., PM-42). Omit to stop the freelance timer.'),
+        own_time: z
+          .boolean()
+          .default(false)
+          .describe("Stop the user's own timer instead of yours"),
       },
     },
-    async ({ display_id }: { display_id?: string }) => {
+    async ({ display_id, own_time }: { display_id?: string; own_time: boolean }) => {
       try {
         let workItemId: string | null = null;
         if (display_id) {
@@ -92,9 +110,7 @@ export function registerTimeEntryTools(server: any, client: NexoraClient): void 
           workItemId = await client.resolveDisplayId(display_id, projectId);
         }
 
-        const entry = await client.post<TimeEntry>('/time-entries/timer/stop', {
-          work_item_id: workItemId,
-        });
+        const entry = await stopTimer(client, workItemId, own_time);
         const target = display_id ? ` for ${display_id}` : ' (freelance)';
         return toolResult(`Timer stopped${target}: ${entry.duration_minutes}m logged\n${formatTimeEntry(entry)}`);
       } catch (error) {
@@ -110,7 +126,8 @@ export function registerTimeEntryTools(server: any, client: NexoraClient): void 
       title: 'Timer Status',
       description:
         'List all currently active timers (running or paused, not yet finalized) for the ' +
-        'authenticated user. Returns an empty list when nothing is active.',
+        'user: their own, and those of every agent working for them, which may be other sessions. ' +
+        'Returns an empty list when nothing is active.',
       inputSchema: {},
     },
     async () => {
@@ -140,9 +157,10 @@ export function registerTimeEntryTools(server: any, client: NexoraClient): void 
             elapsed = formatHoursMinutes(entry.duration_minutes);
           }
           const scope = entry.work_item_id
-            ? `work_item ${entry.work_item_id.slice(0, 8)}…`
+            ? (entry.work_item_display_id ?? `work_item ${entry.work_item_id.slice(0, 8)}…`)
             : 'freelance';
-          lines.push(`- ${scope} | elapsed: ${elapsed} | ${formatTimeEntry(entry)} | id: ${entry.id}`);
+          const whose = entry.is_agent ? `agent (${entry.agent_client ?? 'unnamed'})` : "user's own";
+          lines.push(`- ${scope} | ${whose} | elapsed: ${elapsed} | ${formatTimeEntry(entry)} | id: ${entry.id}`);
         }
         return toolResult(lines.join('\n'));
       } catch (error) {
@@ -156,7 +174,8 @@ export function registerTimeEntryTools(server: any, client: NexoraClient): void 
     'nexora_time_log',
     {
       title: 'Log Time',
-      description: 'Log a manual time entry (not using the timer).',
+      description: "Log a manual time entry. It counts as the user's own time; time your own work with " +
+        'nexora_timer_start instead.',
       inputSchema: {
         duration_minutes: z.number().min(1).describe('Duration in minutes'),
         display_id: z.string().optional().describe('Work item display ID (e.g., PM-42)'),

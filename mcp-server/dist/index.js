@@ -21073,6 +21073,7 @@ var NexoraClient = class {
   organizationId;
   timeoutMs;
   projectCode;
+  clientName;
   displayIdCache = /* @__PURE__ */ new Map();
   currentUserCache;
   constructor(config2) {
@@ -21084,6 +21085,11 @@ var NexoraClient = class {
   }
   get currentProjectCode() {
     return this.projectCode;
+  }
+  /** Name the app using this server ("claude-code"); Nexora shows it on the timers it starts. */
+  setClientName(name) {
+    const words = (name ?? "").replace(/[^\x20-\x7e]/g, "").split(/[-_\s]+/).filter(Boolean);
+    this.clientName = words.map((w) => w[0].toUpperCase() + w.slice(1)).join(" ").slice(0, 120) || void 0;
   }
   projectIdCache;
   switchProject(code) {
@@ -21264,6 +21270,7 @@ var NexoraClient = class {
         "Content-Type": "application/json",
         Accept: "application/json"
       };
+      if (this.clientName) headers["X-Nexora-Client"] = this.clientName;
       const response = await fetch(url, {
         method,
         headers,
@@ -23669,6 +23676,33 @@ function registerSearchActivityTools(server, client) {
   );
 }
 
+// src/timers.ts
+function startTimer(client, args) {
+  return client.post("/time-entries/timer/start", {
+    project_id: args.projectId,
+    work_item_id: args.workItemId,
+    description: args.description,
+    own_time: args.ownTime ?? false
+  });
+}
+async function stopTimer(client, workItemId, ownTime = false) {
+  const open = await client.get("/time-entries/my-active-timers") ?? [];
+  const here = open.filter((t) => (t.work_item_id ?? null) === workItemId);
+  const timer = here.find((t) => t.is_agent === void 0 || t.is_agent !== ownTime);
+  if (!timer) {
+    if (here.length === 0) throw new NotFoundError("No timer is open there.");
+    throw new NexoraApiError(
+      ownTime ? "Only an agent's timer is open there. Leave out own_time to stop it." : "Only the user's own timer is open there. Stop it with own_time, if they ask you to.",
+      409,
+      "OTHER_TIMER"
+    );
+  }
+  return client.post("/time-entries/timer/stop", {
+    work_item_id: workItemId,
+    entry_id: timer.id
+  });
+}
+
 // src/tools/time-entries.ts
 function formatHoursMinutes(totalMins) {
   const m = Math.max(0, Math.floor(totalMins));
@@ -23691,23 +23725,25 @@ function registerTimeEntryTools(server, client) {
     "nexora_timer_start",
     {
       title: "Start Timer",
-      description: "Start a time tracking timer. Only one timer can be active at a time.",
+      description: "Start a timer on a work item while you, the agent, work on it. It is recorded as agent time, apart from the user's own timer; several can run at once, one per work item. Set own_time only when the user asks you to time THEIR own work: they must be clocked in, and it pauses the timer they have running.",
       inputSchema: {
         display_id: external_exports.string().optional().describe("Work item display ID to track time against (e.g., PM-42)"),
-        description: external_exports.string().optional().describe("What you are working on")
+        description: external_exports.string().optional().describe("What you are working on"),
+        own_time: external_exports.boolean().default(false).describe("Time the user's own work instead of yours")
       }
     },
-    async ({ display_id, description }) => {
+    async ({ display_id, description, own_time }) => {
       try {
         const projectId = await client.requireProjectId();
         let workItemId;
         if (display_id) {
           workItemId = await client.resolveDisplayId(display_id, projectId);
         }
-        const entry = await client.post("/time-entries/timer/start", {
-          project_id: projectId,
-          work_item_id: workItemId,
-          description
+        const entry = await startTimer(client, {
+          projectId,
+          workItemId,
+          description,
+          ownTime: own_time
         });
         const target = display_id ? ` on ${display_id}` : "";
         return toolResult(`Timer started${target}
@@ -23722,21 +23758,20 @@ id: ${entry.id}`);
     "nexora_timer_stop",
     {
       title: "Stop Timer",
-      description: "Stop a running timer scoped to a specific work item. Omit display_id to stop the freelance (no work item) timer.",
+      description: "Stop the timer you, the agent, started on a work item and record its time. Omit display_id for a timer without a work item. Set own_time to stop the user's own timer instead, only when they ask.",
       inputSchema: {
-        display_id: external_exports.string().optional().describe("Work item display ID (e.g., PM-42). Omit to stop the freelance timer.")
+        display_id: external_exports.string().optional().describe("Work item display ID (e.g., PM-42). Omit to stop the freelance timer."),
+        own_time: external_exports.boolean().default(false).describe("Stop the user's own timer instead of yours")
       }
     },
-    async ({ display_id }) => {
+    async ({ display_id, own_time }) => {
       try {
         let workItemId = null;
         if (display_id) {
           const projectId = await client.requireProjectId();
           workItemId = await client.resolveDisplayId(display_id, projectId);
         }
-        const entry = await client.post("/time-entries/timer/stop", {
-          work_item_id: workItemId
-        });
+        const entry = await stopTimer(client, workItemId, own_time);
         const target = display_id ? ` for ${display_id}` : " (freelance)";
         return toolResult(`Timer stopped${target}: ${entry.duration_minutes}m logged
 ${formatTimeEntry(entry)}`);
@@ -23749,7 +23784,7 @@ ${formatTimeEntry(entry)}`);
     "nexora_timer_status",
     {
       title: "Timer Status",
-      description: "List all currently active timers (running or paused, not yet finalized) for the authenticated user. Returns an empty list when nothing is active.",
+      description: "List all currently active timers (running or paused, not yet finalized) for the user: their own, and those of every agent working for them, which may be other sessions. Returns an empty list when nothing is active.",
       inputSchema: {}
     },
     async () => {
@@ -23773,8 +23808,9 @@ ${formatTimeEntry(entry)}`);
           } else if (entry.duration_minutes > 0) {
             elapsed = formatHoursMinutes(entry.duration_minutes);
           }
-          const scope = entry.work_item_id ? `work_item ${entry.work_item_id.slice(0, 8)}\u2026` : "freelance";
-          lines.push(`- ${scope} | elapsed: ${elapsed} | ${formatTimeEntry(entry)} | id: ${entry.id}`);
+          const scope = entry.work_item_id ? entry.work_item_display_id ?? `work_item ${entry.work_item_id.slice(0, 8)}\u2026` : "freelance";
+          const whose = entry.is_agent ? `agent (${entry.agent_client ?? "unnamed"})` : "user's own";
+          lines.push(`- ${scope} | ${whose} | elapsed: ${elapsed} | ${formatTimeEntry(entry)} | id: ${entry.id}`);
         }
         return toolResult(lines.join("\n"));
       } catch (error2) {
@@ -23786,7 +23822,7 @@ ${formatTimeEntry(entry)}`);
     "nexora_time_log",
     {
       title: "Log Time",
-      description: "Log a manual time entry (not using the timer).",
+      description: "Log a manual time entry. It counts as the user's own time; time your own work with nexora_timer_start instead.",
       inputSchema: {
         duration_minutes: external_exports.number().min(1).describe("Duration in minutes"),
         display_id: external_exports.string().optional().describe("Work item display ID (e.g., PM-42)"),
@@ -23885,15 +23921,10 @@ async function applyAutoTimer(client, projectId, workItemId, oldStatus, newStatu
   if (!enteringInProgress && !leavingInProgress) return null;
   try {
     if (enteringInProgress) {
-      const entry = await client.post("/time-entries/timer/start", {
-        project_id: projectId,
-        work_item_id: workItemId
-      });
+      const entry = await startTimer(client, { projectId, workItemId });
       return `auto-timer: started (${entry.id})`;
     }
-    await client.post("/time-entries/timer/stop", {
-      work_item_id: workItemId
-    });
+    await stopTimer(client, workItemId);
     return "auto-timer: stopped";
   } catch (error2) {
     const msg = error2 instanceof Error ? error2.message : String(error2);
@@ -24339,13 +24370,14 @@ ${table}${fallbackNote}${commentSummary}`);
 }
 
 // src/index.ts
-var VERSION = "0.11.1";
-function createLazyClient() {
+var VERSION = "0.12.0";
+function createLazyClient(clientName) {
   let _client = null;
   return new Proxy({}, {
     get(_target, prop, receiver) {
       if (!_client) {
         _client = new NexoraClient(getConfig());
+        _client.setClientName(clientName());
       }
       const value = Reflect.get(_client, prop, _client);
       return typeof value === "function" ? value.bind(_client) : value;
@@ -24353,11 +24385,11 @@ function createLazyClient() {
   });
 }
 function createServer() {
-  const client = createLazyClient();
   const server = new McpServer({
     name: "nexora-mcp",
     version: VERSION
   });
+  const client = createLazyClient(() => server.server.getClientVersion()?.name);
   registerWorkItemTools(server, client);
   registerAttachmentTools(server, client);
   registerDependencyTools(server, client);

@@ -37,6 +37,7 @@ export class NexoraClient {
   private readonly organizationId: string;
   private readonly timeoutMs: number;
   private projectCode: string | undefined;
+  private clientName: string | undefined;
 
   private readonly displayIdCache = new Map<string, string>();
   private currentUserCache: CurrentUser | undefined;
@@ -51,6 +52,13 @@ export class NexoraClient {
 
   get currentProjectCode(): string | undefined {
     return this.projectCode;
+  }
+
+  /** Name the app using this server ("claude-code"); Nexora shows it on the timers it starts. */
+  setClientName(name: string | undefined): void {
+    const words = (name ?? '').replace(/[^\x20-\x7e]/g, '').split(/[-_\s]+/).filter(Boolean);
+    this.clientName =
+      words.map((w) => w[0].toUpperCase() + w.slice(1)).join(' ').slice(0, 120) || undefined;
   }
 
   private projectIdCache: string | undefined;
@@ -272,6 +280,7 @@ export class NexoraClient {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       };
+      if (this.clientName) headers['X-Nexora-Client'] = this.clientName;
 
       const response = await fetch(url, {
         method,
